@@ -41,14 +41,22 @@ HY2_VERSIONS_FILE="${HY2_VERSIONS_FILE:-$(dirname "${_HY2LIB_DIR}")/versions-hy2
 
 # Fixed design values (v5 §1/§4). Not menu options on purpose.
 HY2_PORT="${HY2_PORT:-443}"
+# Optional obfuscation. Empty/off keeps the shipped profile A (plain QUIC on
+# UDP 443). Some carriers drop bare QUIC by fingerprint and/or block UDP 443
+# outright; "salamander" makes the payload look random and lets HY2 run on a
+# high port. Default stays off so existing installs are untouched.
+HY2_OBFS="${HY2_OBFS:-off}"
+HY2_OBFS_PASSWORD="${HY2_OBFS_PASSWORD:-}"
 # SNI is persisted so a menu change survives reinstall/upgrade.
 HY2_SNI_FILE="${HY2_SNI_FILE:-${DSH_STATE_DIR}/hy2.sni}"
 if [[ -z "${HY2_SNI:-}" && -f "${HY2_SNI_FILE}" ]]; then
     HY2_SNI="$(tr -d '[:space:]' < "${HY2_SNI_FILE}" 2>/dev/null || true)"
 fi
 HY2_SNI="${HY2_SNI:-www.apple.com}"
-HY2_BW_UP="${HY2_BW_UP:-50}"
-HY2_BW_DOWN="${HY2_BW_DOWN:-250}"
+# Server-side bandwidth (Hysteria semantics: server up = client download).
+# Declared 250 down / 50 up for the client; only used by Brutal, BBR ignores it.
+HY2_BW_UP="${HY2_BW_UP:-250}"
+HY2_BW_DOWN="${HY2_BW_DOWN:-50}"
 HY2_CERT_DAYS="${HY2_CERT_DAYS:-36500}"
 # Default masquerade target for new installs. Existing configs keep their
 # current URL unless edited by hand; the menu no longer exposes it.
@@ -629,7 +637,14 @@ hy2_validate_masquerade_url() {
 # The URL is preserved from the existing config when omitted, so reinstalls
 # and repairs do not silently reset a custom masquerade target.
 hy2_write_config() {
-    local pw="$1" ip="$2" url="${3:-}" tmp
+    local pw="$1" ip="$2" url="${3:-}" tmp obfs_pw=""
+    case "${HY2_OBFS}" in
+        off|"") ;;
+        salamander)
+            obfs_pw="${HY2_OBFS_PASSWORD:-$(openssl rand -hex 12)}"
+            ;;
+        *) die "HY2_OBFS 只支持 off 或 salamander（当前: ${HY2_OBFS}）"; return 1 ;;
+    esac
     if [[ -z "${url}" ]]; then
         url="$(hy2_masquerade_url 2>/dev/null || true)"
     fi
@@ -646,6 +661,13 @@ hy2_write_config() {
         printf 'auth:\n'
         printf '  type: password\n'
         printf '  password: %s\n\n' "${pw}"
+        if [[ -n "${obfs_pw}" ]]; then
+            printf '# Obfuscation on: bare QUIC is fingerprinted on some carriers.\n'
+            printf 'obfs:\n'
+            printf '  type: salamander\n'
+            printf '  salamander:\n'
+            printf '    password: %s\n\n' "${obfs_pw}"
+        fi
         printf '# Fixed by design (v5 §1.6): declared bandwidth turns on Brutal.\n'
         printf 'bandwidth:\n'
         printf '  up: %s mbps\n' "${HY2_BW_UP}"
@@ -831,11 +853,20 @@ hy2_selfcheck() {
 }
 
 # hy2_build_link <password> <host> <pin>: hysteria2:// for V2rayNG.
+# Obfuscation, when present in the written config, is appended so the link and
+# the running server never drift apart.
 hy2_build_link() {
-    local pw="$1" host="$2" pin="$3" name="DSH-HY2"
-    printf 'hysteria2://%s@%s:%s/?sni=%s&pinSHA256=%s#%s' \
+    local pw="$1" host="$2" pin="$3" name="DSH-HY2" extra="" otype="" opw=""
+    if [[ -f "${HY2_CONF}" ]]; then
+        otype="$(awk '/^obfs:/{f=1} f && /^  type:/{print $2; exit}' "${HY2_CONF}" 2>/dev/null || true)"
+        opw="$(awk '/^obfs:/{f=1} f && /^    password:/{print $2; exit}' "${HY2_CONF}" 2>/dev/null || true)"
+    fi
+    if [[ "${otype}" == "salamander" && -n "${opw}" ]]; then
+        extra="&obfs=salamander&obfs-password=$(url_encode "${opw}")"
+    fi
+    printf 'hysteria2://%s@%s:%s/?sni=%s&pinSHA256=%s%s#%s' \
         "$(url_encode "${pw}")" "${host}" "${HY2_PORT}" \
-        "$(url_encode "${HY2_SNI}")" "${pin}" "${name}"
+        "$(url_encode "${HY2_SNI}")" "${pin}" "${extra}" "${name}"
 }
 
 # hy2_save_link <link>: client file per v5 §6.6 — dir 700, file 600.
@@ -1025,6 +1056,11 @@ hy2_cmd_status() {
     local state
     printf 'HY2 服务: %s (%s)\n' "$(hy2_service_state)" "$(hy2_service_enabled)"
     printf '版本: %s\n' "$(hy2_version_installed)"
+    local obfs_line="关闭"
+    if [[ -f "${HY2_CONF}" ]] && grep -qE '^obfs:' "${HY2_CONF}" 2>/dev/null; then
+        obfs_line="salamander"
+    fi
+    printf '混淆: %s\n' "${obfs_line}"
     if [[ "${XRAY_TEST_MODE:-0}" != "1" ]]; then
         printf '监听(UDP %s):\n' "${HY2_PORT}"
         ss -ulpn 2>/dev/null | grep -E "[:.]${HY2_PORT}[[:space:]]" | head -3

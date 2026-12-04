@@ -1769,6 +1769,47 @@ t_hy2_link_and_guard() {
     return 0
 }
 
+t_hy2_obfs_config_and_link() {
+    (
+        local tmp link
+        tmp="$(mktemp -d)"
+        export HY2_CONF_DIR="${tmp}/etc/hysteria"
+        export HY2_CONF="${HY2_CONF_DIR}/config.yaml"
+        export HY2_USER="$(id -un)"
+        export HY2_CERT="${HY2_CONF_DIR}/cert.pem"
+        export HY2_KEY="${HY2_CONF_DIR}/key.pem"
+        export HY2_PORT=12345
+        export HY2_SNI=www.apple.com
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        mkdir -p "${HY2_CONF_DIR}"
+        : > "${HY2_CERT}"
+        : > "${HY2_KEY}"
+
+        # Default: no obfs block, no obfs params in the link.
+        HY2_OBFS=off hy2_write_config secret 203.0.113.10 >/dev/null 2>&1 || exit 1
+        grep -q '^obfs:' "${HY2_CONF}" && exit 1
+        link="$(hy2_build_link secret 203.0.113.10 abc)" || exit 1
+        printf '%s' "${link}" | grep -q 'obfs=' && exit 1
+        printf '%s' "${link}" | grep -q ':12345/' || exit 1
+
+        # Enabled: config carries the password, link carries both params.
+        HY2_OBFS=salamander HY2_OBFS_PASSWORD=obfspw hy2_write_config secret 203.0.113.10 >/dev/null 2>&1 || exit 1
+        grep -q 'type: salamander' "${HY2_CONF}" || exit 1
+        grep -q 'password: obfspw' "${HY2_CONF}" || exit 1
+        link="$(hy2_build_link secret 203.0.113.10 abc)" || exit 1
+        printf '%s' "${link}" | grep -q 'obfs=salamander' || exit 1
+        printf '%s' "${link}" | grep -q 'obfs-password=obfspw' || exit 1
+        printf '%s' "${link}" | grep -q ':12345/' || exit 1
+
+        # Bandwidth direction: server up = client download, so up 250 / down 50.
+        grep -q '^  up: 250 mbps$' "${HY2_CONF}" || exit 1
+        grep -q '^  down: 50 mbps$' "${HY2_CONF}" || exit 1
+
+        rm -rf -- "${tmp}"
+    )
+}
+
 # menu 21 uninstall: HY2 first, then Xray; tool dir / logrotate / BBR+UDP
 # sysctl cleaned; snapshots + node.params kept; only purge deletes the state
 # dir. Runs in a subshell so the per-case path exports never leak into the
@@ -2811,6 +2852,7 @@ run_test t_backup
 run_test t_launcher
 run_test t_menu_smoke
 run_test t_hy2_link_and_guard
+run_test t_hy2_obfs_config_and_link
 run_test t_banner_top_align
 run_test t_diagnose_nocore
 run_test t_diagnose_mocked
