@@ -1001,7 +1001,7 @@ cmd_uninstall() {
         shift
     done
     if [[ "${assume_yes}" -eq 0 ]]; then
-        confirm "Impact: HY2 is removed first (service, binary, config, certs), then Xray (binary, units, geodata) and everything this tool installed: launchers, tool dir, logrotate rule, BBR/UDP sysctl. Snapshots and node.params are KEPT. A snapshot backup is taken first." || { log_info "uninstall cancelled."; return 1; }
+        confirm "Impact: HY2 is removed first (service, binary, config, certs), then Xray (binary, units, geodata) and everything this tool installed: launchers, tool dir, logrotate rule, BBR/UDP sysctl. Snapshots and node.params are KEPT. A snapshot backup is taken first." || { log_info "uninstall cancelled."; return 0; }
         printf 'Also delete the DSH state dir %s (node.params, BBR backups)? [y/N]: ' "${DSH_STATE_DIR}"
         read -r ans || ans=""
         case "${ans}" in
