@@ -197,6 +197,15 @@ snapshot_mark_known_good() {
 }
 
 # snapshot_known_good: prints the marked snapshot dir, or nothing.
+# snapshot_baseline: prints the initial-install baseline snapshot, if any.
+snapshot_baseline() {
+    local dir
+    while IFS= read -r dir; do
+        [[ -n "${dir}" && -f "${dir}baseline" ]] && { printf '%s' "${dir%/}"; return 0; }
+    done < <(snapshot_list)
+    return 1
+}
+
 snapshot_known_good() {
     local dir
     while IFS= read -r dir; do
@@ -247,6 +256,10 @@ snapshot_prune() {
     for dir in "${all[@]}"; do
         # Marked snapshots never consume a keep slot and are never pruned.
         if [[ -f "${dir}/known-good" ]]; then
+            continue
+        fi
+        # 新机初始基线（安装验收通过时打的标记）永久保留，作为终极兜底。
+        if [[ -f "${dir}/baseline" ]]; then
             continue
         fi
         # A caller that is about to restore a specific snapshot sets

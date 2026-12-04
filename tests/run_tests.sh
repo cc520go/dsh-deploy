@@ -665,11 +665,12 @@ t_menu_smoke() {
     printf '%s' "${out}" | grep -q "20 自定义伪装域名" || return 1
     printf '%s' "${out}" | grep -q "回滚快照" || return 1
     printf '%s' "${out}" | grep -q "BBR+FQ" || return 1
-    printf '%s' "${out}" | grep -q "请选择 \[0-21\]" || return 1
+    printf '%s' "${out}" | grep -q "请选择 \[0-22\]" || return 1
     # Menu 1 changed (2026-11-03, main-chat approved): 系统安全, not outbound test.
     printf '%s' "${out}" | grep -q "认证方式" || return 1
     printf '%s' "${out}" | grep -q "运维" || return 1
     printf '%s' "${out}" | grep -q "安装指定版本核心" && return 1 || true
+    printf '%s' "${out}" | grep -q "家宽代理" || return 1
     printf '%s' "${out}" | grep -q "退出" || return 1
     bash "${REPO_ROOT}/manage.sh" help >/dev/null 2>&1 || return 1
     bash "${REPO_ROOT}/install.sh" --help >/dev/null 2>&1 || return 1
@@ -1009,7 +1010,7 @@ t_bbr_menu_smoke() {
     printf '%s' "${out}" | grep -q "BBR+FQ" || return 1
     printf '%s' "${out}" | grep -q "自定义伪装域名" || return 1
     printf '%s' "${out}" | grep -q "BBR+FQ enabled" || return 1
-    printf '%s' "${out}" | grep -q "请选择 \[0-21\]" || return 1
+    printf '%s' "${out}" | grep -q "请选择 \[0-22\]" || return 1
     bash "${REPO_ROOT}/manage.sh" bbr version >/dev/null 2>&1 || return 1
     bash "${REPO_ROOT}/manage.sh" bbr status >/dev/null 2>&1 || return 1
     expect_fail bash "${REPO_ROOT}/manage.sh" bbr bbr3 || return 1
@@ -1079,7 +1080,7 @@ t_menu_install_upgrade() {
     grep -q "安装指定版本核心（未装时用）" "${REPO_ROOT}/manage.sh" && return 1 || true
     grep -q "升级核心" "${REPO_ROOT}/manage.sh" || return 1
     grep -q "请选择" "${REPO_ROOT}/manage.sh" || return 1
-    grep -q "0-21" "${REPO_ROOT}/manage.sh" || return 1
+    grep -q "0-22" "${REPO_ROOT}/manage.sh" || return 1
     grep -q "通用链接" "${REPO_ROOT}/manage.sh" || return 1
     grep -q "安装/升级" "${REPO_ROOT}/manage.sh" || return 1
     grep -q "BBR+FQ" "${REPO_ROOT}/manage.sh" || return 1
@@ -1310,6 +1311,15 @@ t_detect_public_ip() {
     [[ "${ip}" == "203.0.113.10" && "${DETECT_IP_VERIFIED}" == "0" ]] || return 1
     curl() { printf ''; }
     if detect_public_ip ip 2>/dev/null; then return 1; fi
+
+    # M6: octet range and private/reserved addresses must be rejected.
+    curl() { printf '999.999.999.999'; }
+    if detect_public_ip ip 2>/dev/null; then return 1; fi
+    curl() { printf '192.168.1.5'; }
+    if detect_public_ip ip 2>/dev/null; then return 1; fi
+    curl() { printf '203.0.113.10'; }
+    is_public_ipv4 "203.0.113.10" || return 1
+    if is_public_ipv4 "10.0.0.1"; then return 1; fi
     return 0
 }
 
@@ -1797,14 +1807,70 @@ t_hy2_obfs_config_and_link() {
         HY2_OBFS=salamander HY2_OBFS_PASSWORD=obfspw hy2_write_config secret 203.0.113.10 >/dev/null 2>&1 || exit 1
         grep -q 'type: salamander' "${HY2_CONF}" || exit 1
         grep -q 'password: obfspw' "${HY2_CONF}" || exit 1
+        unset HY2_PORT
         link="$(hy2_build_link secret 203.0.113.10 abc)" || exit 1
         printf '%s' "${link}" | grep -q 'obfs=salamander' || exit 1
         printf '%s' "${link}" | grep -q 'obfs-password=obfspw' || exit 1
+        # Port comes from config.yaml even without HY2_PORT in the environment.
         printf '%s' "${link}" | grep -q ':12345/' || exit 1
 
         # Bandwidth direction: server up = client download, so up 250 / down 50.
         grep -q '^  up: 250 mbps$' "${HY2_CONF}" || exit 1
         grep -q '^  down: 50 mbps$' "${HY2_CONF}" || exit 1
+
+        rm -rf -- "${tmp}"
+    )
+}
+
+t_chain_render_and_failclosed() {
+    (
+        local tmp before after
+        tmp="$(mktemp -d)"
+        export XRAY_CONF="${tmp}/config.json"
+        export DSH_STATE_DIR="${tmp}/state"
+        export XRAY_GROUP
+        XRAY_GROUP="$(id -gn)"
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        mkdir -p "${DSH_STATE_DIR}"
+        printf '%s\n' '{"inbounds":[{"port":443,"protocol":"vless","tag":"in"}],"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"}]}' > "${XRAY_CONF}"
+
+        CHAIN_TYPE=socks5; CHAIN_HOST=10.0.0.9; CHAIN_PORT=1080
+        CHAIN_USER=u; CHAIN_PASS=p
+        chain_render "${XRAY_CONF}" "${tmp}/out.json" || exit 1
+        python3 - "${tmp}/out.json" <<'PY2' || exit 1
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+outs = cfg["outbounds"]
+assert outs[0]["tag"] == "dsh-chain", outs
+assert outs[0]["protocol"] == "socks", outs
+assert outs[0]["settings"]["servers"][0]["users"][0]["user"] == "u"
+assert cfg["inbounds"][0]["tag"] == "in", cfg["inbounds"]
+PY2
+
+        chain_save socks5 10.0.0.9 1080 u p || exit 1
+        [[ "$(stat -c %a "${DSH_STATE_DIR}/chain.conf")" == "600" ]] || exit 1
+        chain_load || exit 1
+        [[ "$(chain_proxy_url)" == "socks5://u:p@10.0.0.9:1080" ]] || exit 1
+        [[ "$(chain_mask_user)" == "u" ]] || exit 1
+
+        # 测通失败必须一个字节都不改。
+        before="$(sha256sum "${XRAY_CONF}" | cut -d' ' -f1)"
+        curl() { return 7; }
+        service_restart() { return 0; }
+        snapshot_create() { printf '%s' "${tmp}/snap"; }
+        if chain_apply >/dev/null 2>&1; then exit 1; fi
+        after="$(sha256sum "${XRAY_CONF}" | cut -d' ' -f1)"
+        [[ "${before}" == "${after}" ]] || exit 1
+
+        # xray -test 失败也必须不改现网。
+        curl() { printf '203.0.113.9'; }
+        printf '#!/bin/sh\nexit 1\n' > "${tmp}/xray"
+        chmod +x "${tmp}/xray"
+        XRAY_BIN="${tmp}/xray"
+        if chain_apply >/dev/null 2>&1; then exit 1; fi
+        after="$(sha256sum "${XRAY_CONF}" | cut -d' ' -f1)"
+        [[ "${before}" == "${after}" ]] || exit 1
 
         rm -rf -- "${tmp}"
     )
@@ -2853,6 +2919,7 @@ run_test t_launcher
 run_test t_menu_smoke
 run_test t_hy2_link_and_guard
 run_test t_hy2_obfs_config_and_link
+run_test t_chain_render_and_failclosed
 run_test t_banner_top_align
 run_test t_diagnose_nocore
 run_test t_diagnose_mocked

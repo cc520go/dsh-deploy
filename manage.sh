@@ -52,6 +52,10 @@ _bbr_lib() {
 }
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/hy2.sh"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/lib/ui.sh"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/lib/chain.sh"
 
 
 usage() {
@@ -59,7 +63,8 @@ usage() {
     printf 'Commands: status, version, check-update, install [ver], upgrade [ver], downgrade [ver],\n'
     printf '          rollback [snapshot], backup, restore [snapshot], node <sub>,\n'
     printf '          share, diag [--loopback], logs, uninstall [--yes] [--purge], bbr <sub>, auth,\n'
-    printf '          hy2 <install|uninstall|link|status|logs|rotate-cert|sni|restore|snapshot>, smoke, menu, help\n'
+    printf '          hy2 <install|uninstall|link|status|logs|rotate-cert|sni|restore|snapshot>,
+          chain <on|off|status|rollback>, smoke, menu, help\n'
     printf 'auth = menu 1, 更改认证方式（关闭密码、开启密钥登录）\n'
     printf 'hy2 = Hysteria2 附加协议（菜单 13-18，20 = 自定义伪装域名）。\n'
     printf 'BBR = 官方内核 BBR+FQ（菜单 12）；subs: enable, version, status, clear\n'
@@ -77,35 +82,35 @@ banner() {
     hy2="$(hy2_service_state)"
 
     printf '\n'
-    printf '  \033[90m══════════════════════════════════════\033[0m\n'
-    printf '\033[36m'
+    printf '  %s══════════════════════════════════════%s\n' "${C_GRAY}" "${C_RESET}"
+    printf '%s' "${C_CYAN}"
     cat <<'EOF'
    ▄▄▄▄▄▄▄▄▄▄▄
   █  D S H  █▄▄▄▄
   █         █    ▀▄
    ▀▀▀▀▀▀▀▀▀▀▀      ▀
 EOF
-    printf '\033[0m'
-    printf '  \033[36mReality\033[0m · \033[36mHysteria2\033[0m'
+    printf '%s' "${C_RESET}"
+    printf '  %sReality%s · %sHysteria2%s' "${C_CYAN}" "${C_RESET}" "${C_CYAN}" "${C_RESET}"
     if [[ "${rel}" != "unknown" ]]; then
         if [[ "${codename}" != "unknown" ]]; then
-            printf '       \033[90mDSH %s「%s」\033[0m\n' "${rel}" "${codename}"
+            printf '       %sDSH %s「%s」%s\n' "${C_GRAY}" "${rel}" "${codename}" "${C_RESET}"
         else
-            printf '       \033[90mDSH %s\033[0m\n' "${rel}"
+            printf '       %sDSH %s%s\n' "${C_GRAY}" "${rel}" "${C_RESET}"
         fi
     else
-        printf '                    \033[90mv%s\033[0m\n' "${ver}"
+        printf '                    %sv%s%s\n' "${C_GRAY}" "${ver}" "${C_RESET}"
     fi
-    printf '  \033[90m══════════════════════════════════════\033[0m\n'
+    printf '  %s══════════════════════════════════════%s\n' "${C_GRAY}" "${C_RESET}"
     if [[ "${xr}" == "active" ]]; then
-        printf '   Reality \033[32m●\033[0m \033[32m运行中\033[0m'
+        printf '   Reality %s●%s %s运行中%s' "${C_GREEN}" "${C_RESET}" "${C_GREEN}" "${C_RESET}"
     else
-        printf '   Reality \033[31m○\033[0m \033[31m已停止\033[0m'
+        printf '   Reality %s○%s %s已停止%s' "${C_RED}" "${C_RESET}" "${C_RED}" "${C_RESET}"
     fi
     if [[ "${hy2}" == "active" ]]; then
-        printf '     HY2 \033[32m●\033[0m \033[32m运行中\033[0m\n'
+        printf '     HY2 %s●%s %s运行中%s\n' "${C_GREEN}" "${C_RESET}" "${C_GREEN}" "${C_RESET}"
     else
-        printf '     HY2 \033[31m○\033[0m \033[31m已停止\033[0m\n'
+        printf '     HY2 %s○%s %s已停止%s\n' "${C_RED}" "${C_RESET}" "${C_RED}" "${C_RESET}"
     fi
     printf '\n'
 }
@@ -199,7 +204,24 @@ cmd_downgrade() {
 }
 
 cmd_rollback() {
-    rollback_core "${1:-}"
+    if [[ -n "${1:-}" ]]; then
+        rollback_core "$1"
+        return
+    fi
+    local base latest pick
+    base="$(snapshot_baseline 2>/dev/null || true)"
+    latest="$(latest_snapshot 2>/dev/null || true)"
+    printf '回滚快照\n'
+    printf '  新机初始基线：%s\n' "${base:-（无）}"
+    printf '  最近一次快照：%s\n' "${latest:-（无）}"
+    printf '直接回车=回滚到最近快照；输入 b=回滚到初始基线；也可输入快照路径。\n'
+    printf '选择: '
+    read -r pick || return 0
+    case "${pick}" in
+        "") rollback_core "${latest}" ;;
+        b|B) [[ -n "${base}" ]] || { printf '没有初始基线快照。\n'; return 1; }; rollback_core "${base}" ;;
+        *) rollback_core "${pick}" ;;
+    esac
 }
 
 cmd_backup() {
@@ -1145,31 +1167,37 @@ bbr_menu() {
 }
 
 menu() {
-    local choice ns
-    local rule='\033[90m┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄\033[0m'
-    local y='\033[33m' r='\033[0m'
+    local choice ns badge hy2_badge
+    local rule="${C_GRAY}┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄${C_RESET}"
     while true; do
         banner
-        printf "  ${rule}\n"
-        printf '  \033[1;36m系统\033[0m\n'
-        printf "   ${y}%2s${r} 认证方式     ${y}%2s${r} 核心版本\n" 1 2
-        printf "   ${y}%2s${r} 检查更新     ${y}%2s${r} 升级核心\n" 3 4
-        printf "   ${y}%2s${r} 回滚快照     ${y}%2s${r} 备份快照\n" 5 6
-        printf "   ${y}%2s${r} 节点配置     ${y}%2s${r} 通用链接\n" 7 8
-        printf "  ${rule}\n"
-        printf '  \033[1;36m运维\033[0m\n'
-        printf "   ${y}%2s${r} 状态检查     ${y}%2s${r} 线路诊断\n" 9 10
-        printf "   ${y}%2s${r} 查看日志     ${y}%2s${r} BBR+FQ\n" 11 12
-        printf "   ${y}%2s${r} 卸载整机\n" 21
-        printf "  ${rule}\n"
-        printf '  \033[1;36mHysteria2\033[0m \033[90m附加协议\033[0m\n'
-        printf "   ${y}%2s${r} 安装/升级    ${y}%2s${r} 卸载\n" 13 14
-        printf "   ${y}%2s${r} 查看链接     ${y}%2s${r} 状态/重启\n" 15 16
-        printf "   ${y}%2s${r} 日志         ${y}%2s${r} 轮换证书\n" 17 18
-        printf "   ${y}%2s${r} 一键体检     ${y}%2s${r} 自定义伪装域名\n" 19 20
-        printf "  ${rule}\n"
-        printf "   ${y}%2s${r} \033[90m退出\033[0m\n" 0
-        printf '  \033[36m请选择\033[0m [0-21]: '
+        if chain_active 2>/dev/null; then badge="$(ui_ok '[已启用]')"; else badge="$(ui_off '[未启用]')"; fi
+        if hy2_installed 2>/dev/null; then
+            if [[ "$(hy2_service_state)" == "active" ]]; then hy2_badge="$(ui_ok '[运行中]')"; else hy2_badge="$(ui_bad '[已停止]')"; fi
+        else
+            hy2_badge="$(ui_off '[未安装]')"
+        fi
+
+        printf "  %s\n" "${rule}"
+        printf '  %s系统%s\n' "${C_CYAN_B}" "${C_RESET}"
+        printf "   %s%2s%s 认证方式     %s%2s%s 核心版本\n" "${C_YELLOW}" 1 "${C_RESET}" "${C_YELLOW}" 2 "${C_RESET}"
+        printf "   %s%2s%s 检查更新     %s%2s%s 升级核心\n" "${C_YELLOW}" 3 "${C_RESET}" "${C_YELLOW}" 4 "${C_RESET}"
+        printf "   %s%2s%s 回滚快照     %s%2s%s 备份快照\n" "${C_YELLOW}" 5 "${C_RESET}" "${C_YELLOW}" 6 "${C_RESET}"
+        printf "   %s%2s%s 节点配置     %s%2s%s 通用链接\n" "${C_YELLOW}" 7 "${C_RESET}" "${C_YELLOW}" 8 "${C_RESET}"
+        printf "  %s\n" "${rule}"
+        printf '  %s运维%s\n' "${C_CYAN_B}" "${C_RESET}"
+        printf "   %s%2s%s 状态检查     %s%2s%s 线路诊断\n" "${C_YELLOW}" 9 "${C_RESET}" "${C_YELLOW}" 10 "${C_RESET}"
+        printf "   %s%2s%s 查看日志     %s%2s%s BBR+FQ\n" "${C_YELLOW}" 11 "${C_RESET}" "${C_YELLOW}" 12 "${C_RESET}"
+        printf "   %s%2s%s 卸载整机     %s%2s%s 家宽代理 %s\n" "${C_YELLOW}" 21 "${C_RESET}" "${C_YELLOW}" 22 "${C_RESET}" "${badge}"
+        printf "  %s\n" "${rule}"
+        printf '  %sHysteria2%s %s附加协议%s  %s\n' "${C_CYAN_B}" "${C_RESET}" "${C_GRAY}" "${C_RESET}" "${hy2_badge}"
+        printf "   %s%2s%s 安装/升级    %s%2s%s 卸载\n" "${C_YELLOW}" 13 "${C_RESET}" "${C_YELLOW}" 14 "${C_RESET}"
+        printf "   %s%2s%s 查看链接     %s%2s%s 状态/重启\n" "${C_YELLOW}" 15 "${C_RESET}" "${C_YELLOW}" 16 "${C_RESET}"
+        printf "   %s%2s%s 日志         %s%2s%s 轮换证书\n" "${C_YELLOW}" 17 "${C_RESET}" "${C_YELLOW}" 18 "${C_RESET}"
+        printf "   %s%2s%s 一键体检     %s%2s%s 自定义伪装域名\n" "${C_YELLOW}" 19 "${C_RESET}" "${C_YELLOW}" 20 "${C_RESET}"
+        printf "  %s\n" "${rule}"
+        printf "   %s%2s%s %s退出%s\n" "${C_YELLOW}" 0 "${C_RESET}" "${C_GRAY}" "${C_RESET}"
+        printf '  %s请选择%s [0-22]: ' "${C_CYAN}" "${C_RESET}"
         read -r choice || return 0
         case "${choice}" in
             1) cmd_auth ;;
@@ -1206,6 +1234,7 @@ menu() {
             19) cmd_smoke ;;
             20) hy2_cmd_sni ;;
             21) cmd_uninstall ;;
+            22) chain_menu ;;
             0) printf '再见。\n'; return 0 ;;
             *) printf '无效选择：%s\n' "${choice}" ;;
         esac
@@ -1240,6 +1269,7 @@ main() {
         uninstall) cmd_uninstall "$@" ;;
         bbr) cmd_bbr "$@" ;;
         hy2) hy2_cmd "$@" ;;
+        chain) chain_cmd "$@" ;;
         smoke) cmd_smoke "$@" ;;
         help|--help|-h) usage ;;
         *) die "unknown command: ${cmd} (run with 'help' for usage)."; return 1 ;;

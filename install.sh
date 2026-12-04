@@ -231,7 +231,9 @@ _check_github_network() {
     local url="${ENV_GITHUB_URL}" label="GitHub Releases"
     validate_mirror_base "${DSH_MIRROR_BASE:-}" || return 1
     if [[ -n "${DSH_MIRROR_BASE:-}" ]]; then
-        url="${DSH_MIRROR_BASE%/}/SHA256SUMS"
+        # Probe the artifact actually downloaded in mirror mode; a mirror that
+        # only hosts /xray/ used to fail this check for no reason (M5).
+        url="${DSH_MIRROR_BASE%/}/xray/install-release.sh"
         label="install mirror"
     fi
     if command -v curl >/dev/null 2>&1; then
@@ -490,6 +492,22 @@ install_logrotate_config() {
 # A mismatch against the local NIC / default-route exit address is
 # only a warning, never a hard failure: cloud machines commonly sit
 # behind NAT with a private local IP.
+# is_public_ipv4 <ip>: four octets, each 0-255, not loopback/private/link-local/
+# CGNAT. The old regex accepted 999.999.999.999 and private addresses (M6).
+is_public_ipv4() {
+    local ip="$1" a b c d
+    [[ "${ip}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    a=$((10#${BASH_REMATCH[1]})); b=$((10#${BASH_REMATCH[2]}))
+    c=$((10#${BASH_REMATCH[3]})); d=$((10#${BASH_REMATCH[4]}))
+    (( a<=255 && b<=255 && c<=255 && d<=255 )) || return 1
+    (( a==0 || a==10 || a==127 )) && return 1
+    (( a==169 && b==254 )) && return 1
+    (( a==172 && b>=16 && b<=31 )) && return 1
+    (( a==192 && b==168 )) && return 1
+    (( a==100 && b>=64 && b<=127 )) && return 1
+    return 0
+}
+
 DETECT_IP_VERIFIED="0"
 fetch_one_ip() {
     local svc="$1" ip attempt
@@ -499,7 +517,7 @@ fetch_one_ip() {
         # filter discarded both, and the host was left "unverified" (686
         # real-machine bug, 2026-11-15).
         ip="$(curl -4 -fsSL --max-time 10 "${svc}" 2>/dev/null | tr -d '[:space:]')"
-        if [[ "${ip}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        if is_public_ipv4 "${ip}"; then
             printf '%s' "${ip}"
             return 0
         fi
@@ -1078,6 +1096,13 @@ main() {
     fi
     snapshot_mark_verified_current || log_warn "install: known-good marking skipped."
     verify_fresh_install "$(read_node_param port)" || return 1
+    # 新机初始基线：验收通过后的状态打 baseline 标记，裁剪永远跳过它。
+    baseline_snap="$(snapshot_create)" || baseline_snap=""
+    if [[ -n "${baseline_snap}" ]]; then
+        : > "${baseline_snap}/baseline" 2>/dev/null || true
+        chmod 600 "${baseline_snap}/baseline" 2>/dev/null || true
+        log_info "新机初始基线快照：${baseline_snap}"
+    fi
     log_info "install complete: version $(current_version), service $(service_display_state "$(read_node_param port)")."
     print_share_link
     print_unverified_host_note

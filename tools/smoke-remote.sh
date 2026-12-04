@@ -29,6 +29,12 @@ HY2_BIN="${HY2_BIN:-/usr/local/bin/hysteria}"
 HY2_USER="${HY2_USER:-hysteria}"
 HY2_MARKER="${HY2_MARKER:-${HY2_CONF_DIR}/.managed-by-hy2addon}"
 HY2_PORT="${HY2_PORT:-443}"
+# Prefer the port actually written in config.yaml: a site that had to move off
+# UDP 443 should not need HY2_PORT exported for the daily check to pass.
+if [[ -f "${HY2_CONF}" ]]; then
+    _conf_port="$(sed -n 's/^listen:[[:space:]]*.*:\([0-9][0-9]*\)[[:space:]]*$/\1/p' "${HY2_CONF}" 2>/dev/null | head -1)"
+    [[ -n "${_conf_port}" ]] && HY2_PORT="${_conf_port}"
+fi
 # Unit path is overridable with the other HY2_* paths: tests that simulate a
 # Reality-only machine must be able to hide the unit file too, otherwise a
 # host that really runs HY2 makes the simulation look "installed".

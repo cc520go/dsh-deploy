@@ -30,6 +30,17 @@ HY2_MARKER="${HY2_MARKER:-${HY2_CONF_DIR}/.managed-by-hy2addon}"
 HY2_UNIT_DIR="${HY2_UNIT_DIR:-${XRAY_UNIT_DIR:-/etc/systemd/system}}"
 HY2_SERVICE="${HY2_SERVICE:-hysteria-server}"
 HY2_UNIT="${HY2_UNIT:-${HY2_UNIT_DIR}/${HY2_SERVICE}.service}"
+# hy2_conf_port: the port actually written in config.yaml. The menu, link and
+# status read this instead of assuming HY2_PORT, so a site that had to move off
+# UDP 443 does not need HY2_PORT exported in every shell.
+hy2_conf_port() {
+    [[ -f "${HY2_CONF}" ]] || return 1
+    local p
+    p="$(sed -n 's/^listen:[[:space:]]*.*:\([0-9][0-9]*\)[[:space:]]*$/\1/p' "${HY2_CONF}" 2>/dev/null | head -1)"
+    [[ -n "${p}" ]] || return 1
+    printf '%s' "${p}"
+}
+
 HY2_USER="${HY2_USER:-hysteria}"
 HY2_SNAPSHOT_PARENT="${HY2_SNAPSHOT_PARENT:-${SNAPSHOT_PARENT:-/root}}"
 HY2_SNAPSHOT_PREFIX="hy2-backup-"
@@ -864,8 +875,11 @@ hy2_build_link() {
     if [[ "${otype}" == "salamander" && -n "${opw}" ]]; then
         extra="&obfs=salamander&obfs-password=$(url_encode "${opw}")"
     fi
+    local port
+    port="$(hy2_conf_port || true)"
+    port="${port:-${HY2_PORT}}"
     printf 'hysteria2://%s@%s:%s/?sni=%s&pinSHA256=%s%s#%s' \
-        "$(url_encode "${pw}")" "${host}" "${HY2_PORT}" \
+        "$(url_encode "${pw}")" "${host}" "${port}" \
         "$(url_encode "${HY2_SNI}")" "${pin}" "${extra}" "${name}"
 }
 
@@ -1061,9 +1075,12 @@ hy2_cmd_status() {
         obfs_line="salamander"
     fi
     printf '混淆: %s\n' "${obfs_line}"
+    local port
+    port="$(hy2_conf_port || true)"
+    port="${port:-${HY2_PORT}}"
     if [[ "${XRAY_TEST_MODE:-0}" != "1" ]]; then
-        printf '监听(UDP %s):\n' "${HY2_PORT}"
-        ss -ulpn 2>/dev/null | grep -E "[:.]${HY2_PORT}[[:space:]]" | head -3
+        printf '监听(UDP %s):\n' "${port}"
+        ss -ulpn 2>/dev/null | grep -E "[:.]${port}[[:space:]]" | head -3
         printf 'journal 尾部:\n'
         journalctl -u "${HY2_SERVICE}" -n 10 --no-pager 2>/dev/null | tail -10
     fi
