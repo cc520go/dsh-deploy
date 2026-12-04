@@ -116,6 +116,7 @@ chain_outbound_json() {
 # Inbounds are copied verbatim; only outbounds are reordered/extended.
 chain_render() {
     local src="$1" dst="$2" ob
+    command -v python3 >/dev/null 2>&1 || { log_error "家宽代理需要 python3（Debian: apt-get install -y python3）"; return 1; }
     ob="$(chain_outbound_json)" || return 1
     python3 - "${src}" "${dst}" "${ob}" "${CHAIN_TAG}" <<'PY'
 import json, sys, os
@@ -135,6 +136,7 @@ PY
 
 chain_active() {
     [[ -f "${XRAY_CONF}" ]] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
     python3 - "${XRAY_CONF}" "${CHAIN_TAG}" <<'PY' >/dev/null 2>&1
 import json, sys
 cfg = json.load(open(sys.argv[1]))

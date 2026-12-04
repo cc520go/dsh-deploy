@@ -103,7 +103,7 @@ _env_tool_present() {
 # Never deletes an apt lock, never installs anything outside the small
 # tool list below.
 _ensure_env_tools() {
-    local tools="curl wget tar unzip gzip ss ca-certificates"
+    local tools="curl wget tar unzip gzip ss ca-certificates python3"
     local missing_tools="" missing_pkgs="" t pkg
     for t in ${tools}; do
         if ! _env_tool_present "${t}"; then
@@ -111,6 +111,7 @@ _ensure_env_tools() {
             case "${t}" in
                 ss) pkg="iproute2" ;;
                 ca-certificates) pkg="ca-certificates" ;;
+                python3) pkg="python3" ;;
                 *) pkg="${t}" ;;
             esac
             missing_pkgs+="${pkg} "

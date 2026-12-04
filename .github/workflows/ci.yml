@@ -7,7 +7,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**', 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -35,7 +35,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             git ca-certificates curl wget shellcheck unzip iproute2 openssl \
-            kmod procps logrotate
+            kmod procps logrotate python3
 
       - name: 语法检查（bash -n）
         run: |
