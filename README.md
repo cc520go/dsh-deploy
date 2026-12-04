@@ -147,8 +147,8 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
 
 ```bash
 DSH bbr enable|status|version|clear
-DSH hy2 install|uninstall|link|status|logs|rotate-cert|masquerade|restore|snapshot
-DSH hy2 masquerade show|set|reset
+DSH hy2 install|uninstall|link|status|logs|rotate-cert|sni|restore
+DSH hy2 sni show|set|reset
 DSH status | version | check-update | backup | diag | logs | share
 ```
 
