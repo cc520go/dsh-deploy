@@ -110,6 +110,12 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
 > 导入后**带宽留空即走 BBR**；要开 Brutal 就填略低于本地运营商实测上限的速率
 > （贴着硬限速跑会触发丢包补偿，反而更抖）。
 
+> HY2 端口与混淆：`HY2_PORT`（默认 443）和 `HY2_OBFS`（默认 off，可设 salamander）
+> 在安装/重装时用环境变量指定，例如
+> `HY2_PORT=12345 HY2_OBFS=salamander bash dsh-install-1.4.10.sh --auto --with-hy2`。
+> 有些线路会按端口拦 UDP 443、并按特征丢裸 QUIC，两个都要绕开时就用「高位端口 + 混淆」。
+> 设置后链接里会自动带 `obfs` 参数，菜单与体检也会从 `config.yaml` 读取实际端口。
+
 ---
 
 ## 菜单（输入 `DSH`）
@@ -143,6 +149,10 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
 - **19 一键体检**：直接跑 `smoke-remote.sh` 的标准清单，给出 PASS/FAIL 结论；等价于 `DSH smoke`。
 - **20 自定义伪装域名**：修改 HY2 的 TLS SNI，重签证书并重新生成客户端链接；旧链接因 pin 变化失效。
   `masquerade` 探针站点已不再进菜单，只保留安装默认值。
+- **22 家宽代理**：把出口切到家宽的 HTTP / HTTPS / SOCKS5 代理（链式代理）。只改 Xray 的
+  outbounds，不动 Reality 入站，**手机上的 Reality 链接不用重导**；切之前会先用 curl 经代理
+  取一次出口 IP，取不到就中止、现网一个字节不改。菜单里 1 开启 / 2 关闭 / 3 看状态与实测出口
+  IP / 4 回滚到变更前；开启后会等 180 秒确认，超时自动回滚。
 
 **升级永远是手动评估，脚本不会自动升级。** 平时刻意留在钉死版本上，
 只有安全修复、客户端连不上新版、或确实需要新功能时，才在菜单 13 里输版本号主动升。
@@ -153,6 +163,7 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
 DSH bbr enable|status|version|clear
 DSH hy2 install|uninstall|link|status|logs|rotate-cert|sni|restore
 DSH hy2 sni show|set|reset
+DSH chain on|off|status|rollback
 DSH status | version | check-update | backup | diag | logs | share
 ```
 
