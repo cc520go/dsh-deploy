@@ -106,6 +106,10 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
 | 自动巡检 | `dsh-smoke.timer` 每天跑一次体检，结果追加到 `/var/log/dsh-smoke.log` |
 | 文档 | 链接只在你主动选「查看链接」时打印，不写日志 |
 
+> HY2 带宽：服务端声明的数值只是 Brutal 的协商上限，对 BBR 不生效。V2rayNG
+> 导入后**带宽留空即走 BBR**；要开 Brutal 就填略低于本地运营商实测上限的速率
+> （贴着硬限速跑会触发丢包补偿，反而更抖）。
+
 ---
 
 ## 菜单（输入 `DSH`）
