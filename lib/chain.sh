@@ -158,7 +158,7 @@ chain_apply() {
     snap="$(snapshot_create)" || { log_error "变更前快照失败，已中止。"; return 1; }
     log_info "变更前快照：${snap}"
 
-    tmp="$(mktemp)"
+    tmp="$(mktemp --suffix=.json)"
     if ! chain_render "${XRAY_CONF}" "${tmp}"; then
         rm -f -- "${tmp}"; log_error "生成配置失败，已中止。"; return 1
     fi
