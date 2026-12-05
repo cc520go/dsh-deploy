@@ -6,7 +6,7 @@ Debian 12 专用的一键部署脚本。主线是 **VLESS + Reality（TCP 443）
 **Hysteria2（UDP 443）** 作为第二个协议。两条协议、两个服务、两个端口，互不干扰：
 Reality 走 TCP 适合下载和大流量，Hysteria2 走 UDP 适合语音、视频通话这类实时流量。
 
-当前版本：**DSH 1.5.1「鲸潮」**，核心 **Xray 26.10.31**。脚本版本与核心版本分开，发布物统一为 `dsh-*` 命名；旧的 `lisa-install.sh` 只保留兼容别名。
+当前版本：**DSH 1.5.2「鲸潮」**，核心 **Xray 26.10.31**。脚本版本与核心版本分开，发布物统一为 `dsh-*` 命名；旧的 `lisa-install.sh` 只保留兼容别名。
 
 一条命令装完，之后所有操作都在菜单里，不需要记命令、也不需要 AI 在旁边。
 
@@ -58,8 +58,8 @@ git clone https://github.com/cc520go/dsh-deploy.git /tmp/dsh && cd /tmp/dsh && b
 把 `dsh-install-<DSH版本>.sh`（Release 附件）用 WinSCP / scp / 面板文件管理器上传，然后：
 
 ```bash
-sha256sum dsh-install-1.5.1.sh          # 与 SHA256SUMS 对比
-bash dsh-install-1.5.1.sh --auto --with-hy2
+sha256sum dsh-install-1.5.2.sh          # 与 SHA256SUMS 对比
+bash dsh-install-1.5.2.sh --auto --with-hy2
 ```
 
 ### 验证发布物（推荐，30 秒）
@@ -112,7 +112,7 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
 
 > HY2 端口与混淆：`HY2_PORT`（默认 443）和 `HY2_OBFS`（默认 off，可设 salamander）
 > 在安装/重装时用环境变量指定，例如
-> `HY2_PORT=12345 HY2_OBFS=salamander bash dsh-install-1.5.1.sh --auto --with-hy2`。
+> `HY2_PORT=12345 HY2_OBFS=salamander bash dsh-install-1.5.2.sh --auto --with-hy2`。
 > 有些线路会按端口拦 UDP 443、并按特征丢裸 QUIC，两个都要绕开时就用「高位端口 + 混淆」。
 > 设置后链接里会自动带 `obfs` 参数，菜单与体检也会从 `config.yaml` 读取实际端口。
 
@@ -152,7 +152,7 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
 - **22 家宽代理**：把出口切到家宽的 HTTP / HTTPS / SOCKS5 代理（链式代理）。只改 Xray 的
   outbounds，不动 Reality 入站，**手机上的 Reality 链接不用重导**；切之前会先用 curl 经代理
   取一次出口 IP，取不到就中止、现网一个字节不改。菜单里 1 开启（可直接粘贴 `socks5://user:pass@host:port` 自动识别）/ 2 关闭 / 3 看状态与实测出口
-  IP / 4 回滚到变更前；开启后会等 180 秒确认，超时自动回滚。
+  IP / 4 回滚到变更前 / 5 确认保留（取消回滚定时器）；开启后会挂起 180 秒后台定时器，超时或 SSH 断线自动回滚。
 
 **升级永远是手动评估，脚本不会自动升级。** 平时刻意留在钉死版本上，
 只有安全修复、客户端连不上新版、或确实需要新功能时，才在菜单 13 里输版本号主动升。
