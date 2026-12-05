@@ -50,6 +50,26 @@ chain_save() {
     chmod 600 "${CHAIN_STATE}"
 }
 
+
+# chain_parse_uri <uri>: 解析 socks5://user:pass@host:port 这类链接，
+# 输出 "type host port user pass"（密码里的特殊字符会被正确解码）。
+# 不打印、不记录密码本身；解析失败返回 1。
+chain_parse_uri() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$1" <<'PYX'
+import sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1].strip())
+scheme = (u.scheme or "").lower()
+m = {"socks5": "socks5", "socks5h": "socks5", "http": "http", "https": "https"}
+if scheme not in m or not u.hostname:
+    sys.exit(2)
+port = u.port or (1080 if m[scheme] == "socks5" else 8080)
+print(m[scheme], u.hostname, port,
+      urllib.parse.unquote(u.username or ""),
+      urllib.parse.unquote(u.password or ""))
+PYX
+}
+
 chain_validate_type() {
     case "$1" in
         http|https|socks5) return 0 ;;
@@ -231,9 +251,19 @@ chain_status_line() {
 # ------------------------------------------------------------ 菜单 22 ----
 
 chain_cmd_enable() {
-    local t host port user pass
-    printf '代理协议 [1] HTTP  [2] HTTPS  [3] SOCKS5（默认 3）: '
-    read -r t || return 0
+    local t host port user pass uri parsed
+    printf '粘贴代理链接（如 socks5://user:pass@host:port），直接回车则手动填写: '
+    read -r uri || uri=""
+    if [[ -n "${uri}" ]]; then
+        parsed="$(chain_parse_uri "${uri}")" || { log_error "链接解析失败：只支持 socks5:// / http:// / https://，且必须带 host 与 port"; return 1; }
+        # shellcheck disable=SC2086
+        set -- ${parsed}
+        t="$1"; host="$2"; port="$3"; user="$4"; pass="$5"
+        printf '识别为：%s://%s:%s  用户：%s\n' "${t}" "${host}" "${port}" "${user:-(无)}"
+        chain_validate_port "${port}" || { log_error "端口不合法：${port}"; return 1; }
+    else
+        printf '代理协议 [1] HTTP  [2] HTTPS  [3] SOCKS5（默认 3）: '
+        read -r t || return 0
     case "${t}" in
         1) t="http" ;;
         2) t="https" ;;
@@ -241,23 +271,24 @@ chain_cmd_enable() {
         http|https|socks5) ;;
         *) log_error "未知协议：${t}"; return 1 ;;
     esac
-    chain_validate_type "${t}" || { log_error "协议只支持 http / https / socks5"; return 1; }
+        chain_validate_type "${t}" || { log_error "协议只支持 http / https / socks5"; return 1; }
 
-    printf '家宽地址（IP 或域名）: '
-    read -r host || return 0
-    [[ -n "${host}" ]] || { log_error "地址不能为空"; return 1; }
+        printf '家宽地址（IP 或域名）: '
+        read -r host || return 0
+        [[ -n "${host}" ]] || { log_error "地址不能为空"; return 1; }
 
-    printf '端口: '
-    read -r port || return 0
-    chain_validate_port "${port}" || { log_error "端口不合法：${port}"; return 1; }
+        printf '端口: '
+        read -r port || return 0
+        chain_validate_port "${port}" || { log_error "端口不合法：${port}"; return 1; }
 
-    printf '用户名（没有直接回车）: '
-    read -r user || user=""
-    pass=""
-    if [[ -n "${user}" ]]; then
-        printf '密码（输入不回显）: '
-        read -rs pass || pass=""
-        printf '\n'
+        printf '用户名（没有直接回车）: '
+        read -r user || user=""
+        pass=""
+        if [[ -n "${user}" ]]; then
+            printf '密码（输入不回显）: '
+            read -rs pass || pass=""
+            printf '\n'
+        fi
     fi
 
     # 先测通，再落盘、再改配置：测不通时现网一个字节都不动。

@@ -151,7 +151,7 @@ gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missi
   `masquerade` 探针站点已不再进菜单，只保留安装默认值。
 - **22 家宽代理**：把出口切到家宽的 HTTP / HTTPS / SOCKS5 代理（链式代理）。只改 Xray 的
   outbounds，不动 Reality 入站，**手机上的 Reality 链接不用重导**；切之前会先用 curl 经代理
-  取一次出口 IP，取不到就中止、现网一个字节不改。菜单里 1 开启 / 2 关闭 / 3 看状态与实测出口
+  取一次出口 IP，取不到就中止、现网一个字节不改。菜单里 1 开启（可直接粘贴 `socks5://user:pass@host:port` 自动识别）/ 2 关闭 / 3 看状态与实测出口
   IP / 4 回滚到变更前；开启后会等 180 秒确认，超时自动回滚。
 
 **升级永远是手动评估，脚本不会自动升级。** 平时刻意留在钉死版本上，

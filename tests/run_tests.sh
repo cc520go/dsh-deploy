@@ -1822,6 +1822,22 @@ t_hy2_obfs_config_and_link() {
     )
 }
 
+t_chain_parse_uri() {
+    (
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        local out
+        out="$(chain_parse_uri 'socks5://u82a8c326:8c2a14dc268470243818fc78@p31-s5.vimovox.com:31219')" || exit 1
+        [[ "${out}" == "socks5 p31-s5.vimovox.com 31219 u82a8c326 8c2a14dc268470243818fc78" ]] || exit 1
+        out="$(chain_parse_uri 'http://user:p%40ss@1.2.3.4:8080')" || exit 1
+        [[ "${out}" == "http 1.2.3.4 8080 user p@ss" ]] || exit 1
+        out="$(chain_parse_uri 'socks5h://h.example')" || exit 1
+        [[ "${out}" == "socks5 h.example 1080  " ]] || exit 1
+        if chain_parse_uri 'ftp://x' >/dev/null 2>&1; then exit 1; fi
+        exit 0
+    )
+}
+
 t_chain_render_and_failclosed() {
     (
         local tmp before after
@@ -2922,6 +2938,7 @@ run_test t_menu_smoke
 run_test t_hy2_link_and_guard
 run_test t_hy2_obfs_config_and_link
 run_test t_chain_render_and_failclosed
+run_test t_chain_parse_uri
 run_test t_banner_top_align
 run_test t_diagnose_nocore
 run_test t_diagnose_mocked
