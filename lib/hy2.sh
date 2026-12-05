@@ -33,6 +33,11 @@ HY2_UNIT="${HY2_UNIT:-${HY2_UNIT_DIR}/${HY2_SERVICE}.service}"
 # hy2_conf_port: the port actually written in config.yaml. The menu, link and
 # status read this instead of assuming HY2_PORT, so a site that had to move off
 # UDP 443 does not need HY2_PORT exported in every shell.
+# hy2_gen_secret: 与主密码同标准的 40 字符随机串。
+hy2_gen_secret() {
+    openssl rand -base64 32 | tr -d '/+=\n' | cut -c1-40
+}
+
 hy2_conf_port() {
     [[ -f "${HY2_CONF}" ]] || return 1
     local p
@@ -320,7 +325,10 @@ hy2_listening() {
     # "someone holds UDP 443" is not enough: a dead HY2 with another process on
     # the port would otherwise be reported as "restored and verified". Require
     # the listening socket to belong to the hysteria process.
-    ss -ulpn 2>/dev/null | grep -E "[:.]${HY2_PORT}[[:space:]]" \
+    local port
+    port="$(hy2_conf_port || true)"
+    port="${port:-${HY2_PORT}}"
+    ss -ulpn 2>/dev/null | grep -E "[:.]${port}[[:space:]]" \
         | grep -q "\"${HY2_PROC_NAME:-hysteria}\""
 }
 
@@ -652,7 +660,7 @@ hy2_write_config() {
     case "${HY2_OBFS}" in
         off|"") ;;
         salamander)
-            obfs_pw="${HY2_OBFS_PASSWORD:-$(openssl rand -hex 12)}"
+            obfs_pw="${HY2_OBFS_PASSWORD:-$(hy2_gen_secret)}"
             ;;
         *) die "HY2_OBFS 只支持 off 或 salamander（当前: ${HY2_OBFS}）"; return 1 ;;
     esac
@@ -955,7 +963,7 @@ hy2_cmd_install() {
     if pw="$(hy2_read_password)"; then
         log_info "沿用已有密码（不重新生成）"
     else
-        pw="$(openssl rand -base64 32 | tr -d '/+=\n' | cut -c1-40)"
+        pw="$(hy2_gen_secret)"
         hy2_write_password "${pw}" || return 1
     fi
 

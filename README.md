@@ -43,7 +43,9 @@ installer="$(awk '/  dsh-install-[0-9]+\.[0-9]+\.[0-9]+\.sh$/{print $2; exit}' S
 test -n "$installer" || { echo "SHA256SUMS 里找不到安装器"; exit 1; }
 curl -fsSLO "$base/$installer"
 gpg --import dsh-signing-key.asc
-gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missing
+# 既要 GOODSIG，也要实际签名者指纹等于钉死的那个
+gpg --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS 2>/dev/null | grep -q 'VALIDSIG 8E25C6FC8FA01719137FAAE6BC9AF5236E467872' \
+  && sha256sum -c SHA256SUMS --ignore-missing
 bash "$installer" --auto --with-hy2
 ```
 
@@ -74,8 +76,9 @@ bash dsh-install-1.5.2.sh --auto --with-hy2
 # 一次性：导入公钥
 gpg --import dsh-signing-key.asc
 
-# 每次发布：验签 + 比对哈希（任一失败就不要执行）
-gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum -c SHA256SUMS --ignore-missing
+# 每次发布：验签（含签名者指纹）+ 比对哈希（任一失败就不要执行）
+gpg --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS 2>/dev/null | grep -q 'VALIDSIG 8E25C6FC8FA01719137FAAE6BC9AF5236E467872' \
+  && sha256sum -c SHA256SUMS --ignore-missing
 ```
 
 验签通过说明发布物确实由本项目的私钥签出、且内容未被改动；篡改任何一个字节，

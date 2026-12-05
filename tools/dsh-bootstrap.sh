@@ -108,8 +108,12 @@ gpg --batch --import dsh-signing-key.asc >/dev/null 2>&1 || die "公钥导入失
 got_fpr="$(gpg --with-colons --fingerprint 2>/dev/null | awk -F: '/^fpr:/{print $10; exit}')"
 [[ "${got_fpr}" == "${KEY_FPR}" ]] || die "签名公钥指纹不符（期望 ${KEY_FPR}，实际 ${got_fpr}）"
 
-gpg --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS 2>/dev/null \
-    | grep -q '^\[GNUPG:\] GOODSIG' || die "SHA256SUMS 签名校验失败"
+gpg --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS 2>/dev/null > "${WORK}/status.txt" \
+    || die "SHA256SUMS 签名校验失败"
+grep -q '^\[GNUPG:\] GOODSIG' "${WORK}/status.txt" || die "SHA256SUMS 签名校验失败"
+sig_fpr="$(awk '/^\[GNUPG:\] VALIDSIG/{print $3; exit}' "${WORK}/status.txt")"
+[[ -n "${sig_fpr}" ]] || die "验签输出里没有 VALIDSIG"
+[[ "${sig_fpr}" == "${KEY_FPR}" ]] || die "签名者指纹不符（期望 ${KEY_FPR}，实际 ${sig_fpr}）"
 
 installer="$(awk '/  dsh-install-[0-9]+\.[0-9]+\.[0-9]+\.sh$/{print $2; exit}' SHA256SUMS)"
 [[ -n "${installer}" ]] || installer="$(grep -E 'dsh-install-[0-9]+\.[0-9]+\.[0-9]+\.sh$' SHA256SUMS | awk '{print $2; exit}')"

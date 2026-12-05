@@ -259,6 +259,8 @@ chain_restore_orig() {
 }
 
 chain_disable() {
+    # 先拆弹再清理：180 秒内关链重开时，旧定时器不能再误杀新链。
+    chain_cancel_timer
     if chain_active; then
         if ! chain_restore_orig; then
             log_error "恢复原始配置失败；请用菜单 5 回滚快照。"
@@ -352,7 +354,13 @@ chain_emergency_rollback() {
     log_warn "回滚定时器到期：正在切回变更前直出…"
     port="$(read_node_param port 2>/dev/null || true)"
     port="${port:-443}"
-    if chain_install_config "${CHAIN_ORIG}" "${XRAY_CONF}" && service_restart && wait_for_listening "${port}"; then
+    local svc_ok=0
+    if [[ "${XRAY_TEST_MODE:-0}" == "1" ]]; then
+        svc_ok=1
+    elif systemctl is-active --quiet xray; then
+        svc_ok=1
+    fi
+    if chain_install_config "${CHAIN_ORIG}" "${XRAY_CONF}" && service_restart && [[ "${svc_ok}" -eq 1 ]] && wait_for_listening "${port}"; then
         rm -f -- "${CHAIN_STATE}" "${CHAIN_ORIG}" "${CHAIN_TIMER_STATE}" "${CHAIN_ROLLBACK_SCRIPT}" 2>/dev/null || true
         log_info "已自动切回直出，xray active 且 ${port} 正常监听。"
         return 0
@@ -471,6 +479,7 @@ chain_cmd_disable() {
 
 chain_cmd_rollback() {
     [[ -f "${CHAIN_ORIG}" ]] || { printf '没有可回滚的变更前配置。\n'; return 0; }
+    chain_cancel_timer
     confirm "Impact: 会把 xray 配置恢复成本次变更前的版本并重启。" || return 1
     if chain_restore_orig; then
         rm -f -- "${CHAIN_STATE}" "${CHAIN_ORIG}" 2>/dev/null || true
@@ -494,7 +503,7 @@ chain_menu() {
         printf '   %s4%s 一键回滚到变更前\n' "${C_YELLOW}" "${C_RESET}"
         printf '   %s5%s 确认保留（取消回滚定时器）\n' "${C_YELLOW}" "${C_RESET}"
         printf '   %s0%s 返回主菜单\n' "${C_YELLOW}" "${C_RESET}"
-        printf '  请选择 [0-4]: '
+        printf '  请选择 [0-5]: '
         read -r c || return 0
         case "${c}" in
             1) chain_cmd_enable ;;

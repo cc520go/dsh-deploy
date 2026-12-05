@@ -988,6 +988,37 @@ _uninstall_rm_tree() {
 # timer, logrotate rule, BBR/UDP sysctl files. Snapshots (xray-backup-*,
 # hy2-backup-*) and node.params are KEPT; only a triple-confirmed purge
 # deletes the state dir.
+# _validate_purge_state_dir: purge 删除前置校验。realpath 规范化后必须落在
+# 本工具专属状态目录内；含 ..、符号链接或越界路径一律 fail-closed。
+_validate_purge_state_dir() {
+    local d="${DSH_STATE_DIR:-}" rp
+    if [[ -z "${d}" ]]; then
+        log_error "DSH_STATE_DIR 为空，拒绝 purge。"
+        return 1
+    fi
+    case "${d}" in
+        *..*) log_error "DSH_STATE_DIR 含 ..，拒绝 purge：${d}"; return 1 ;;
+    esac
+    if [[ -L "${d}" ]]; then
+        log_error "DSH_STATE_DIR 是符号链接，拒绝 purge：${d}"
+        return 1
+    fi
+    rp="$(realpath -m -- "${d}" 2>/dev/null)" || { log_error "无法规范化 DSH_STATE_DIR：${d}"; return 1; }
+    rp="${rp%/}"
+    case "${rp}" in
+        /|/root|/etc|/usr|/var|/home|/bin|/sbin|/boot|/opt|/srv|/tmp|/lib|/lib64)
+            log_error "拒绝 purge 危险目录：${rp}"; return 1 ;;
+    esac
+    case "${rp}" in
+        /root/.dsh-deploy|/root/.dsh-deploy/*) return 0 ;;
+    esac
+    if [[ "${XRAY_TEST_MODE:-0}" == "1" ]]; then
+        return 0
+    fi
+    log_error "状态目录不在 /root/.dsh-deploy 范围，拒绝 purge：${rp}"
+    return 1
+}
+
 cmd_uninstall() {
     local purge=0 ans ans2 lrdir f link target assume_yes=0 rc=0
     # --yes/--purge make this usable from a non-interactive SSH session: without
@@ -1100,7 +1131,10 @@ cmd_uninstall() {
 
     # 8) purge 只删状态目录（node.params、BBR 备份）；快照永远保留。
     if [[ "${purge}" -eq 1 ]]; then
-        if _uninstall_rm_tree "${DSH_STATE_DIR}" "state dir"; then
+        if ! _validate_purge_state_dir; then
+            log_error "purge 已中止：状态目录校验失败，未删除任何东西。"
+            rc=1
+        elif _uninstall_rm_tree "${DSH_STATE_DIR}" "state dir"; then
             log_info "purge complete: state dir deleted (node.params and BBR backups are gone)."
         else
             log_error "purge incomplete: ${DSH_STATE_DIR} could not be fully removed."

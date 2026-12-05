@@ -1827,10 +1827,10 @@ t_chain_parse_uri() {
         # shellcheck disable=SC1091
         source "${REPO_ROOT}/manage.sh" || exit 1
         local -a f
-        mapfile -t f < <(chain_parse_uri 'socks5://u82a8c326:8c2a14dc268470243818fc78@p31-s5.vimovox.com:31219') || exit 1
+        mapfile -t f < <(chain_parse_uri 'socks5://dummy_user:dummy_pass@203.0.113.10:1080') || exit 1
         [[ "${#f[@]}" -eq 5 ]] || exit 1
-        [[ "${f[0]}" == "socks5" && "${f[1]}" == "p31-s5.vimovox.com" && "${f[2]}" == "31219" ]] || exit 1
-        [[ "${f[3]}" == "u82a8c326" && "${f[4]}" == "8c2a14dc268470243818fc78" ]] || exit 1
+        [[ "${f[0]}" == "socks5" && "${f[1]}" == "203.0.113.10" && "${f[2]}" == "1080" ]] || exit 1
+        [[ "${f[3]}" == "dummy_user" && "${f[4]}" == "dummy_pass" ]] || exit 1
 
         # 未编码 # 必须干净失败（不打印 Python 异常栈）
         local err rc
@@ -1907,7 +1907,16 @@ t_chain_timer_and_rollback() {
         [[ ! -f "${CHAIN_TIMER_STATE}" ]] || exit 1
         grep -q 'timer-cancel' "${CHAIN_TEST_TIMER_LOG}" || exit 1
 
+        # 关链必须立即取消旧 timer（180 秒内关链重开不能被误杀）
+        chain_start_timer >/dev/null 2>&1 || exit 1
+        service_restart() { return 0; }
+        chain_disable >/dev/null 2>&1 || exit 1
+        grep -q 'timer-cancel' "${CHAIN_TEST_TIMER_LOG}" || exit 1
+        [[ ! -f "${CHAIN_TIMER_STATE}" ]] || exit 1
+
         # 回滚失败：CHAIN_ORIG / CHAIN_STATE 必须保留
+        printf '{"inbounds":[],"outbounds":[{"protocol":"freedom","tag":"direct"}]}' > "${CHAIN_ORIG}"
+        printf 'type=socks5\nhost=h\nport=1080\nuser=u\npass=p\n' > "${CHAIN_STATE}"
         service_restart() { return 1; }
         wait_for_listening() { return 0; }
         read_node_param() { printf '443'; }
@@ -2247,6 +2256,82 @@ t_hy2_temp_perms() {
     grep -q 'chmod 644 "${tmp}"' "${f}" && return 1
     grep -q 'chmod 666 "${logf}"' "${f}" && return 1
     return 0
+}
+
+t_hy2_obfs_random() {
+    (
+        local tmp1 tmp2 pw1 pw2 link
+        tmp1="$(mktemp -d)"; tmp2="$(mktemp -d)"
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        export HY2_USER="$(id -un)"
+        HY2_CONF_DIR="${tmp1}" HY2_CONF="${tmp1}/config.yaml" HY2_CERT="${tmp1}/c.pem" HY2_KEY="${tmp1}/k.pem" \
+            HY2_PORT=12345 HY2_OBFS=salamander hy2_write_config secret 203.0.113.10 >/dev/null 2>&1 || exit 1
+        HY2_CONF_DIR="${tmp2}" HY2_CONF="${tmp2}/config.yaml" HY2_CERT="${tmp2}/c.pem" HY2_KEY="${tmp2}/k.pem" \
+            HY2_PORT=12345 HY2_OBFS=salamander hy2_write_config secret 203.0.113.10 >/dev/null 2>&1 || exit 1
+        pw1="$(awk '/^    password:/{print $2; exit}' "${tmp1}/config.yaml")"
+        pw2="$(awk '/^    password:/{print $2; exit}' "${tmp2}/config.yaml")"
+        [[ -n "${pw1}" && -n "${pw2}" && "${pw1}" != "${pw2}" ]] || exit 1
+        [[ "${#pw1}" -eq 40 ]] || exit 1
+        # 链接与配置必须一致
+        HY2_CONF="${tmp1}/config.yaml" HY2_PORT=12345 HY2_SNI=www.apple.com \
+            link="$(hy2_build_link secret 203.0.113.10 abc)" || exit 1
+        printf '%s' "${link}" | grep -q "obfs-password=${pw1}" || exit 1
+        rm -rf -- "${tmp1}" "${tmp2}"
+    )
+}
+
+t_hy2_listening_uses_config_port() {
+    (
+        local tmp
+        tmp="$(mktemp -d)"
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        printf 'listen: :12345\ntls: {}\n' > "${tmp}/config.yaml"
+        export HY2_CONF="${tmp}/config.yaml"
+        unset HY2_PORT
+        [[ "$(hy2_conf_port)" == "12345" ]] || exit 1
+        grep -q 'port="$(hy2_conf_port' "${REPO_ROOT}/lib/hy2.sh" || exit 1
+        rm -rf -- "${tmp}"
+    )
+}
+
+t_purge_path_guard() {
+    (
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        export XRAY_TEST_MODE=1
+        DSH_STATE_DIR="/root/../etc" expect_fail _validate_purge_state_dir || exit 1
+        local tmp; tmp="$(mktemp -d)"
+        ln -s "${tmp}" "${tmp}/link"
+        DSH_STATE_DIR="${tmp}/link" expect_fail _validate_purge_state_dir || exit 1
+        DSH_STATE_DIR="${tmp}/state" _validate_purge_state_dir || exit 1
+        rm -rf -- "${tmp}"
+        exit 0
+    )
+}
+
+t_gpg_signer_fingerprint() {
+    command -v gpg >/dev/null 2>&1 || return 77
+    (
+        local d fpr
+        d="$(mktemp -d)"
+        export GNUPGHOME="${d}/gh"; mkdir -p "${GNUPGHOME}"; chmod 700 "${GNUPGHOME}"
+        gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key 'Test Signer <t@example>' ed25519 sign 1d >/dev/null 2>&1 || exit 77
+        printf 'x\n' > "${d}/f"
+        gpg --batch --yes --armor --detach-sign "${d}/f" >/dev/null 2>&1 || exit 77
+        fpr="$(gpg --with-colons --list-keys 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')"
+        # 钉死不匹配时必须失败
+        if gpg --status-fd 1 --verify "${d}/f.asc" "${d}/f" 2>/dev/null | grep -q 'VALIDSIG 8E25C6FC8FA01719137FAAE6BC9AF5236E467872'; then
+            false
+        fi
+        # 实际指纹必须能匹配
+        gpg --status-fd 1 --verify "${d}/f.asc" "${d}/f" 2>/dev/null | grep -q "VALIDSIG ${fpr}" || false
+        # 两个入口都必须做 VALIDSIG 校验
+        grep -q 'VALIDSIG' "${REPO_ROOT}/tools/dsh-bootstrap.sh" || false
+        grep -q 'VALIDSIG' "${REPO_ROOT}/.github/workflows/ci.yml" || false
+        rm -rf -- "${d}"
+    )
 }
 
 # ---- 1.4.3 regression tests -------------------------------------------
@@ -3034,6 +3119,10 @@ run_test t_chain_render_and_failclosed
 run_test t_chain_parse_uri
 run_test t_chain_json_special_chars
 run_test t_chain_timer_and_rollback
+run_test t_hy2_obfs_random
+run_test t_hy2_listening_uses_config_port
+run_test t_purge_path_guard
+run_test t_gpg_signer_fingerprint
 run_test t_banner_top_align
 run_test t_diagnose_nocore
 run_test t_diagnose_mocked

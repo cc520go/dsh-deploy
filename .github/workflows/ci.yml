@@ -153,8 +153,13 @@ jobs:
             echo "::error::签名公钥指纹不符: ${fpr}"
             exit 1
           fi
-          gpg --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS 2>/dev/null \
-            | grep -q '^\[GNUPG:\] GOODSIG' || { echo "::error::SHA256SUMS 签名校验失败"; exit 1; }
+          gpg --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS 2>/dev/null > "${work}/status.txt" || { echo "::error::SHA256SUMS 签名校验失败"; exit 1; }
+          grep -q '^\[GNUPG:\] GOODSIG' "${work}/status.txt" || { echo "::error::SHA256SUMS 签名校验失败"; exit 1; }
+          sig_fpr="$(awk '/^\[GNUPG:\] VALIDSIG/{print $3; exit}' "${work}/status.txt")"
+          if [[ "${sig_fpr}" != "8E25C6FC8FA01719137FAAE6BC9AF5236E467872" ]]; then
+            echo "::error::签名者指纹不符: ${sig_fpr}"
+            exit 1
+          fi
           count=0
           for f in $(awk '{print $2}' SHA256SUMS); do
             curl -fsSL -O "${base}/${f}" || { echo "::error::Release 缺资产: ${f}"; exit 1; }
