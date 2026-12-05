@@ -1890,6 +1890,15 @@ PY2
         after="$(sha256sum "${XRAY_CONF}" | cut -d' ' -f1)"
         [[ "${before}" == "${after}" ]] || exit 1
 
+        # chain off → on 不能丢 UDP 直出规则，也不能重复堆积。
+        chain_render "${tmp}/out.json" "${tmp}/out2.json" || exit 1
+        python3 - "${tmp}/out2.json" <<'PY3' || exit 1
+import json, sys
+rules = json.load(open(sys.argv[1])).get("routing", {}).get("rules", [])
+mine = [r for r in rules if r.get("network") == "udp" and r.get("outboundTag") == "direct"]
+assert len(mine) == 1, rules
+PY3
+
         rm -rf -- "${tmp}"
     )
 }
