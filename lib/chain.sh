@@ -126,6 +126,15 @@ with open(src) as f:
 outs = [o for o in cfg.get("outbounds", []) if o.get("tag") != tag]
 outs.insert(0, json.loads(ob))
 cfg["outbounds"] = outs
+# UDP 不能走 SOCKS 出站（Xray 的 socks outbound 不承载 UDP），而且 VLESS+Vision
+# 对 UDP 支持也有限；链式模式下把 UDP 显式送回直出，避免客户端 DNS/QUIC 全断。
+routing = cfg.get("routing") or {}
+rules = [r for r in routing.get("rules", [])
+         if not (r.get("type") == "field" and r.get("network") == "udp"
+                 and r.get("outboundTag") == "direct")]
+rules.insert(0, {"type": "field", "network": "udp", "outboundTag": "direct"})
+routing["rules"] = rules
+cfg["routing"] = routing
 tmp = dst + ".tmp"
 with open(tmp, "w") as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)

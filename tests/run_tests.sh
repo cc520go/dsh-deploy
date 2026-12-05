@@ -1846,6 +1846,8 @@ assert outs[0]["tag"] == "dsh-chain", outs
 assert outs[0]["protocol"] == "socks", outs
 assert outs[0]["settings"]["servers"][0]["users"][0]["user"] == "u"
 assert cfg["inbounds"][0]["tag"] == "in", cfg["inbounds"]
+rules = cfg.get("routing", {}).get("rules", [])
+assert rules and rules[0] == {"type": "field", "network": "udp", "outboundTag": "direct"}, rules
 PY2
 
         chain_save socks5 10.0.0.9 1080 u p || exit 1
