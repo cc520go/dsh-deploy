@@ -12,6 +12,11 @@ CHAIN_STATE="${CHAIN_STATE:-${DSH_STATE_DIR}/chain.conf}"
 CHAIN_ORIG="${CHAIN_ORIG:-${DSH_STATE_DIR}/chain-orig.json}"
 CHAIN_TAG="${CHAIN_TAG:-dsh-chain}"
 CHAIN_TIMEOUT="${CHAIN_TIMEOUT:-8}"
+# 变更确认：后台 systemd-run 一次性定时器，超时自动回滚（断线也生效）。
+CHAIN_CONFIRM_SECONDS="${CHAIN_CONFIRM_SECONDS:-180}"
+CHAIN_TIMER_UNIT="${CHAIN_TIMER_UNIT:-dsh-chain-rollback}"
+CHAIN_TIMER_STATE="${CHAIN_TIMER_STATE:-${DSH_STATE_DIR}/chain.timer}"
+CHAIN_ROLLBACK_SCRIPT="${CHAIN_ROLLBACK_SCRIPT:-${DSH_STATE_DIR}/chain-rollback.sh}"
 
 chain_state_dir() {
     mkdir -p "${DSH_STATE_DIR}" 2>/dev/null || true
@@ -58,15 +63,38 @@ chain_parse_uri() {
     command -v python3 >/dev/null 2>&1 || return 1
     python3 - "$1" <<'PYX'
 import sys, urllib.parse
-u = urllib.parse.urlparse(sys.argv[1].strip())
-scheme = (u.scheme or "").lower()
-m = {"socks5": "socks5", "socks5h": "socks5", "http": "http", "https": "https"}
-if scheme not in m or not u.hostname:
+raw = sys.argv[1].strip()
+try:
+    u = urllib.parse.urlparse(raw)
+    scheme = (u.scheme or "").lower()
+    kinds = {"socks5": "socks5", "socks5h": "socks5", "http": "http", "https": "https"}
+    if scheme not in kinds or not u.hostname:
+        raise ValueError("scheme/host")
+    if u.fragment or u.query:
+        # 未编码的 # 或 ? 会被当成 fragment/query，密码会被悄悄截断。
+        raise ValueError("fragment/query")
+    port = u.port or (1080 if kinds[scheme] == "socks5" else 8080)
+    if not (1 <= int(port) <= 65535):
+        raise ValueError("port")
+    user = urllib.parse.unquote(u.username or "")
+    password = urllib.parse.unquote(u.password or "")
+except ValueError as exc:
+    msg = str(exc)
+    if msg == "fragment/query":
+        sys.stderr.write("链接解析失败：密码里的 # 或 ? 必须写成 %23 / %3F\n")
+    elif msg == "port":
+        sys.stderr.write("链接解析失败：端口必须在 1-65535 之间\n")
+    else:
+        sys.stderr.write("链接解析失败：只支持 socks5:// / http:// / https://，且必须带 host 与 port\n")
     sys.exit(2)
-port = u.port or (1080 if m[scheme] == "socks5" else 8080)
-print(m[scheme], u.hostname, port,
-      urllib.parse.unquote(u.username or ""),
-      urllib.parse.unquote(u.password or ""))
+except Exception:
+    sys.stderr.write("链接解析失败：请检查链接格式\n")
+    sys.exit(2)
+print(kinds[scheme])
+print(u.hostname)
+print(int(port))
+print(user)
+print(password)
 PYX
 }
 
@@ -106,45 +134,31 @@ chain_probe() {
     printf '%s' "${ip}"
 }
 
-# chain_outbound_json <indent>: one Xray outbound object for the chosen type.
-chain_outbound_json() {
-    local t="${CHAIN_TYPE}"
-    case "${t}" in
-        http|https)
-            printf '{"tag":"%s","protocol":"http","settings":{"servers":[{"address":"%s","port":%s' \
-                "${CHAIN_TAG}" "${CHAIN_HOST}" "${CHAIN_PORT}"
-            if [[ -n "${CHAIN_USER}" ]]; then
-                printf ',"users":[{"user":"%s","pass":"%s"}]' \
-                    "${CHAIN_USER}" "${CHAIN_PASS}"
-            fi
-            printf '}]}}'
-            ;;
-        socks5)
-            printf '{"tag":"%s","protocol":"socks","settings":{"servers":[{"address":"%s","port":%s' \
-                "${CHAIN_TAG}" "${CHAIN_HOST}" "${CHAIN_PORT}"
-            if [[ -n "${CHAIN_USER}" ]]; then
-                printf ',"users":[{"user":"%s","pass":"%s"}]' \
-                    "${CHAIN_USER}" "${CHAIN_PASS}"
-            fi
-            printf '}]}}'
-            ;;
-        *) return 1 ;;
-    esac
-}
-
 # chain_render <src> <dst>: write a config with the chain outbound first.
 # Inbounds are copied verbatim; only outbounds are reordered/extended.
 chain_render() {
-    local src="$1" dst="$2" ob
+    local src="$1" dst="$2"
     command -v python3 >/dev/null 2>&1 || { log_error "家宽代理需要 python3（Debian: apt-get install -y python3）"; return 1; }
-    ob="$(chain_outbound_json)" || return 1
-    python3 - "${src}" "${dst}" "${ob}" "${CHAIN_TAG}" <<'PY'
+    python3 - "${src}" "${dst}" "${CHAIN_TAG}" "${CHAIN_TYPE}" "${CHAIN_HOST}" "${CHAIN_PORT}" "${CHAIN_USER}" "${CHAIN_PASS}" <<'PY'
 import json, sys, os
-src, dst, ob, tag = sys.argv[1:5]
+src, dst, tag, typ, host, port, user, password = sys.argv[1:9]
 with open(src) as f:
     cfg = json.load(f)
+
+if typ in ("http", "https"):
+    proto = "http"
+elif typ == "socks5":
+    proto = "socks"
+else:
+    sys.exit(3)
+
+server = {"address": host, "port": int(port)}
+if user:
+    server["users"] = [{"user": user, "pass": password}]
+outbound = {"tag": tag, "protocol": proto, "settings": {"servers": [server]}}
+
 outs = [o for o in cfg.get("outbounds", []) if o.get("tag") != tag]
-outs.insert(0, json.loads(ob))
+outs.insert(0, outbound)
 cfg["outbounds"] = outs
 # UDP 不能走 SOCKS 出站（Xray 的 socks outbound 不承载 UDP），而且 VLESS+Vision
 # 对 UDP 支持也有限；链式模式下把 UDP 显式送回直出，避免客户端 DNS/QUIC 全断。
@@ -155,6 +169,7 @@ rules = [r for r in routing.get("rules", [])
 rules.insert(0, {"type": "field", "network": "udp", "outboundTag": "direct"})
 routing["rules"] = rules
 cfg["routing"] = routing
+
 tmp = dst + ".tmp"
 with open(tmp, "w") as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -171,6 +186,24 @@ import json, sys
 cfg = json.load(open(sys.argv[1]))
 sys.exit(0 if any(o.get("tag") == sys.argv[2] for o in cfg.get("outbounds", [])) else 1)
 PY
+}
+
+
+# chain_install_config <src> [dst]: 同目录临时文件 + 权限收敛 + rename 原子替换。
+# 现网 config.json 绝不被就地截断。
+chain_install_config() {
+    local src="$1" dst="${2:-${XRAY_CONF}}" dir tmp
+    dir="$(dirname "${dst}")"
+    tmp="$(mktemp "${dir}/.dsh-chain.XXXXXX")" || return 1
+    if ! install -m 640 -o root -g "${XRAY_GROUP:-xray}" "${src}" "${tmp}" 2>/dev/null; then
+        rm -f -- "${tmp}" 2>/dev/null || true
+        return 1
+    fi
+    if ! mv -f -- "${tmp}" "${dst}"; then
+        rm -f -- "${tmp}" 2>/dev/null || true
+        return 1
+    fi
+    return 0
 }
 
 # chain_apply: probe → snapshot → render → xray -test → atomic install →
@@ -196,7 +229,9 @@ chain_apply() {
     if ! "${XRAY_BIN}" run -test -c "${tmp}" >/dev/null 2>&1; then
         rm -f -- "${tmp}"; log_error "xray -test 未通过，已中止（现网未改动）。"; return 1
     fi
-    install -m 640 -o root -g "${XRAY_GROUP:-xray}" "${tmp}" "${XRAY_CONF}" || { rm -f "${tmp}"; return 1; }
+    if ! chain_install_config "${tmp}" "${XRAY_CONF}"; then
+        rm -f -- "${tmp}"; log_error "写入配置失败（权限或磁盘），已中止。"; return 1
+    fi
     rm -f -- "${tmp}"
 
     if ! service_restart; then
@@ -218,7 +253,7 @@ chain_apply() {
 
 chain_restore_orig() {
     [[ -f "${CHAIN_ORIG}" ]] || return 1
-    install -m 640 -o root -g "${XRAY_GROUP:-xray}" "${CHAIN_ORIG}" "${XRAY_CONF}" || return 1
+    chain_install_config "${CHAIN_ORIG}" "${XRAY_CONF}" || return 1
     service_restart || return 1
     return 0
 }
@@ -248,17 +283,107 @@ chain_status_line() {
     fi
 }
 
+
+# ---------------------------------------------------------- 回滚定时器 ----
+# 真正的后台兜底：systemd-run 一次性定时器，SSH 断线/终端关闭也会在
+# CHAIN_CONFIRM_SECONDS 秒后触发 chain emergency-rollback。
+
+chain_timer_state_write() {
+    chain_state_dir
+    printf 'unit=%s\ndeadline=%s\n' "${CHAIN_TIMER_UNIT}" "$(( $(date +%s) + CHAIN_CONFIRM_SECONDS ))" \
+        > "${CHAIN_TIMER_STATE}"
+    chmod 600 "${CHAIN_TIMER_STATE}" 2>/dev/null || true
+}
+
+chain_start_timer() {
+    local launcher="${DSH_LAUNCHER:-/usr/local/bin/DSH}"
+    chain_state_dir
+    cat > "${CHAIN_ROLLBACK_SCRIPT}" <<EOF
+#!/usr/bin/env bash
+exec "${launcher}" chain emergency-rollback
+EOF
+    chmod 700 "${CHAIN_ROLLBACK_SCRIPT}"
+    if [[ "${XRAY_TEST_MODE:-0}" == "1" ]]; then
+        printf 'timer-start %s %s\n' "${CHAIN_TIMER_UNIT}" "${CHAIN_CONFIRM_SECONDS}" \
+            >> "${CHAIN_TEST_TIMER_LOG:-/dev/null}" 2>/dev/null || true
+        chain_timer_state_write
+        return 0
+    fi
+    if ! systemd-run --unit="${CHAIN_TIMER_UNIT}" --on-active="${CHAIN_CONFIRM_SECONDS}" \
+            --timer-property=AccuracySec=1s --collect "${CHAIN_ROLLBACK_SCRIPT}" >/dev/null 2>&1; then
+        log_error "回滚定时器启动失败；为避免留下无兜底的家宽出口，立即回滚。"
+        chain_emergency_rollback
+        return 1
+    fi
+    chain_timer_state_write
+    log_info "已挂起 ${CHAIN_CONFIRM_SECONDS} 秒回滚定时器（${CHAIN_TIMER_UNIT}）：不确认就自动切回直出。"
+    return 0
+}
+
+chain_cancel_timer() {
+    if [[ "${XRAY_TEST_MODE:-0}" == "1" ]]; then
+        printf 'timer-cancel %s\n' "${CHAIN_TIMER_UNIT}" \
+            >> "${CHAIN_TEST_TIMER_LOG:-/dev/null}" 2>/dev/null || true
+    else
+        systemctl stop "${CHAIN_TIMER_UNIT}.timer" >/dev/null 2>&1 || true
+        systemctl stop "${CHAIN_TIMER_UNIT}.service" >/dev/null 2>&1 || true
+        systemctl reset-failed "${CHAIN_TIMER_UNIT}.service" >/dev/null 2>&1 || true
+    fi
+    rm -f -- "${CHAIN_TIMER_STATE}" "${CHAIN_ROLLBACK_SCRIPT}" 2>/dev/null || true
+    return 0
+}
+
+chain_timer_running() {
+    [[ -f "${CHAIN_TIMER_STATE}" ]] || return 1
+    if [[ "${XRAY_TEST_MODE:-0}" == "1" ]]; then
+        return 0
+    fi
+    systemctl is-active --quiet "${CHAIN_TIMER_UNIT}.timer"
+}
+
+# chain_emergency_rollback: 定时器触发或手动兜底。只有「还原 + 重启 + 端口」
+# 全部成功才清理备份；失败一律保留 CHAIN_ORIG / CHAIN_STATE 供人工接手。
+chain_emergency_rollback() {
+    local port
+    if [[ ! -f "${CHAIN_ORIG}" ]]; then
+        log_error "自动回滚：找不到变更前配置备份 ${CHAIN_ORIG}；未做任何改动。"
+        return 1
+    fi
+    log_warn "回滚定时器到期：正在切回变更前直出…"
+    port="$(read_node_param port 2>/dev/null || true)"
+    port="${port:-443}"
+    if chain_install_config "${CHAIN_ORIG}" "${XRAY_CONF}" && service_restart && wait_for_listening "${port}"; then
+        rm -f -- "${CHAIN_STATE}" "${CHAIN_ORIG}" "${CHAIN_TIMER_STATE}" "${CHAIN_ROLLBACK_SCRIPT}" 2>/dev/null || true
+        log_info "已自动切回直出，xray active 且 ${port} 正常监听。"
+        return 0
+    fi
+    log_error "自动回滚失败：配置或服务未恢复。已保留 ${CHAIN_ORIG} 与 ${CHAIN_STATE}；请手动处理（DSH chain off / 菜单 5）。"
+    return 1
+}
+
+chain_cmd_confirm() {
+    if [[ ! -f "${CHAIN_TIMER_STATE}" ]]; then
+        printf '没有待确认的变更（可能已超时自动回滚）。\n'
+        return 0
+    fi
+    chain_cancel_timer
+    log_info "已确认保留家宽代理，回滚定时器已取消。"
+    return 0
+}
+
 # ------------------------------------------------------------ 菜单 22 ----
 
 chain_cmd_enable() {
-    local t host port user pass uri parsed
+    local t host port user pass uri
     printf '粘贴代理链接（如 socks5://user:pass@host:port），直接回车则手动填写: '
     read -r uri || uri=""
     if [[ -n "${uri}" ]]; then
-        parsed="$(chain_parse_uri "${uri}")" || { log_error "链接解析失败：只支持 socks5:// / http:// / https://，且必须带 host 与 port"; return 1; }
-        # shellcheck disable=SC2086
-        set -- ${parsed}
-        t="$1"; host="$2"; port="$3"; user="$4"; pass="$5"
+        local -a f
+        mapfile -t f < <(chain_parse_uri "${uri}")
+        if [[ "${#f[@]}" -ne 5 ]]; then
+            return 1
+        fi
+        t="${f[0]}"; host="${f[1]}"; port="${f[2]}"; user="${f[3]}"; pass="${f[4]}"
         printf '识别为：%s://%s:%s  用户：%s\n' "${t}" "${host}" "${port}" "${user:-(无)}"
         chain_validate_port "${port}" || { log_error "端口不合法：${port}"; return 1; }
     else
@@ -302,15 +427,14 @@ chain_cmd_enable() {
     log_info "测通成功，代理出口 IP：${ip}"
     chain_save "${t}" "${host}" "${port}" "${user}" "${pass}"
     chain_apply || return 1
+    chain_start_timer || return 1
     if [[ -t 0 ]]; then
-        printf '\n变更已生效。180 秒内按回车确认保留，超时自动回滚到变更前…'
-        if ! read -t 180 -r _; then
-            printf '\n'
-            log_warn "超时未确认，自动回滚到变更前。"
-            chain_restore_orig || log_error "自动回滚失败，请用菜单 5。"
-            rm -f -- "${CHAIN_STATE}" "${CHAIN_ORIG}" 2>/dev/null || true
-            return 1
+        printf '\n已生效。%s 秒内按回车确认保留；超时或 SSH 断线会自动回滚到变更前…' "${CHAIN_CONFIRM_SECONDS}"
+        if read -r _; then
+            chain_cmd_confirm
         fi
+    else
+        printf '已生效。请在 %s 秒内运行 `DSH chain confirm` 确认保留，否则自动回滚。\n' "${CHAIN_CONFIRM_SECONDS}"
     fi
     return 0
 }
@@ -368,6 +492,7 @@ chain_menu() {
         printf '   %s2%s 一键关闭家宽（切回 VPS 直出）\n' "${C_YELLOW}" "${C_RESET}"
         printf '   %s3%s 查看当前状态与实测出口 IP\n' "${C_YELLOW}" "${C_RESET}"
         printf '   %s4%s 一键回滚到变更前\n' "${C_YELLOW}" "${C_RESET}"
+        printf '   %s5%s 确认保留（取消回滚定时器）\n' "${C_YELLOW}" "${C_RESET}"
         printf '   %s0%s 返回主菜单\n' "${C_YELLOW}" "${C_RESET}"
         printf '  请选择 [0-4]: '
         read -r c || return 0
@@ -376,6 +501,7 @@ chain_menu() {
             2) chain_cmd_disable ;;
             3) chain_cmd_status ;;
             4) chain_cmd_rollback ;;
+            5) chain_cmd_confirm ;;
             0) return 0 ;;
             *) printf '无效选择：%s\n' "${c}" ;;
         esac
@@ -387,6 +513,8 @@ chain_menu() {
 chain_cmd() {
     case "${1:-}" in
         on|enable) shift; chain_cmd_enable "$@" ;;
+        confirm) chain_cmd_confirm ;;
+        emergency-rollback) chain_emergency_rollback ;;
         off|disable) chain_cmd_disable ;;
         status) chain_cmd_status ;;
         rollback) chain_cmd_rollback ;;

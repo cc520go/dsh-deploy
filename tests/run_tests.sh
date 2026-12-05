@@ -1826,15 +1826,99 @@ t_chain_parse_uri() {
     (
         # shellcheck disable=SC1091
         source "${REPO_ROOT}/manage.sh" || exit 1
-        local out
-        out="$(chain_parse_uri 'socks5://u82a8c326:8c2a14dc268470243818fc78@p31-s5.vimovox.com:31219')" || exit 1
-        [[ "${out}" == "socks5 p31-s5.vimovox.com 31219 u82a8c326 8c2a14dc268470243818fc78" ]] || exit 1
-        out="$(chain_parse_uri 'http://user:p%40ss@1.2.3.4:8080')" || exit 1
-        [[ "${out}" == "http 1.2.3.4 8080 user p@ss" ]] || exit 1
-        out="$(chain_parse_uri 'socks5h://h.example')" || exit 1
-        [[ "${out}" == "socks5 h.example 1080  " ]] || exit 1
+        local -a f
+        mapfile -t f < <(chain_parse_uri 'socks5://u82a8c326:8c2a14dc268470243818fc78@p31-s5.vimovox.com:31219') || exit 1
+        [[ "${#f[@]}" -eq 5 ]] || exit 1
+        [[ "${f[0]}" == "socks5" && "${f[1]}" == "p31-s5.vimovox.com" && "${f[2]}" == "31219" ]] || exit 1
+        [[ "${f[3]}" == "u82a8c326" && "${f[4]}" == "8c2a14dc268470243818fc78" ]] || exit 1
+
+        # 未编码 # 必须干净失败（不打印 Python 异常栈）
+        local err rc
+        err="$(chain_parse_uri 'socks5://u:p#ss@h.example:1080' 2>&1)" && rc=0 || rc=$?
+        [[ "${rc}" -ne 0 ]] || exit 1
+        printf '%s' "${err}" | grep -q 'Traceback' && exit 1
+        printf '%s' "${err}" | grep -q '%23' || exit 1
+
+        # 百分号编码的 # 与空格、未编码的引号与冒号
+        mapfile -t f < <(chain_parse_uri 'socks5://u:p%23ss%20w@h.example:1080') || exit 1
+        [[ "${f[4]}" == 'p#ss w' ]] || exit 1
+        mapfile -t f < <(chain_parse_uri 'http://u:p"x:y@h.example:8080') || exit 1
+        [[ "${f[4]}" == 'p"x:y' ]] || exit 1
+        mapfile -t f < <(chain_parse_uri 'socks5h://h.example') || exit 1
+        [[ "${f[2]}" == "1080" && "${f[3]}" == "" && "${f[4]}" == "" ]] || exit 1
         if chain_parse_uri 'ftp://x' >/dev/null 2>&1; then exit 1; fi
         exit 0
+    )
+}
+
+t_chain_json_special_chars() {
+    (
+        local tmp
+        tmp="$(mktemp -d)"
+        export XRAY_CONF="${tmp}/config.json"
+        export DSH_STATE_DIR="${tmp}/state"
+        export XRAY_GROUP
+        XRAY_GROUP="$(id -gn)"
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        mkdir -p "${DSH_STATE_DIR}"
+        printf '%s\n' '{"inbounds":[{"port":443,"protocol":"vless","tag":"in"}],"outbounds":[{"protocol":"freedom","tag":"direct"}]}' > "${XRAY_CONF}"
+        CHAIN_TYPE=socks5; CHAIN_HOST=h.example; CHAIN_PORT=1080
+        CHAIN_USER='u"x'; CHAIN_PASS='p"w\z#1'
+        chain_render "${XRAY_CONF}" "${tmp}/out.json" || exit 1
+        python3 - "${tmp}/out.json" <<'PY2' || exit 1
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+srv = cfg["outbounds"][0]["settings"]["servers"][0]
+assert srv["users"][0]["user"] == 'u"x', srv
+assert srv["users"][0]["pass"] == 'p"w\\z#1', srv
+PY2
+        rm -rf -- "${tmp}"
+    )
+}
+
+t_chain_timer_and_rollback() {
+    (
+        local tmp
+        tmp="$(mktemp -d)"
+        export XRAY_CONF="${tmp}/config.json"
+        export DSH_STATE_DIR="${tmp}/state"
+        export CHAIN_ORIG="${DSH_STATE_DIR}/chain-orig.json"
+        export CHAIN_STATE="${DSH_STATE_DIR}/chain.conf"
+        export CHAIN_TIMER_STATE="${DSH_STATE_DIR}/chain.timer"
+        export CHAIN_ROLLBACK_SCRIPT="${DSH_STATE_DIR}/chain-rollback.sh"
+        export CHAIN_TEST_TIMER_LOG="${tmp}/timer.log"
+        export XRAY_TEST_MODE=1
+        export XRAY_GROUP
+        XRAY_GROUP="$(id -gn)"
+        # shellcheck disable=SC1091
+        source "${REPO_ROOT}/manage.sh" || exit 1
+        mkdir -p "${DSH_STATE_DIR}"
+        printf '{"inbounds":[],"outbounds":[{"protocol":"freedom","tag":"direct"}]}' > "${CHAIN_ORIG}"
+        printf '{"inbounds":[],"outbounds":[{"protocol":"socks","tag":"dsh-chain"}]}' > "${XRAY_CONF}"
+        printf 'type=socks5\nhost=h\nport=1080\nuser=u\npass=p\n' > "${CHAIN_STATE}"
+
+        chain_start_timer || exit 1
+        [[ -f "${CHAIN_TIMER_STATE}" ]] || exit 1
+        grep -q 'timer-start' "${CHAIN_TEST_TIMER_LOG}" || exit 1
+
+        # confirm 拆弹：取消定时器并清状态
+        chain_cmd_confirm >/dev/null || exit 1
+        [[ ! -f "${CHAIN_TIMER_STATE}" ]] || exit 1
+        grep -q 'timer-cancel' "${CHAIN_TEST_TIMER_LOG}" || exit 1
+
+        # 回滚失败：CHAIN_ORIG / CHAIN_STATE 必须保留
+        service_restart() { return 1; }
+        wait_for_listening() { return 0; }
+        read_node_param() { printf '443'; }
+        if chain_emergency_rollback >/dev/null 2>&1; then exit 1; fi
+        [[ -f "${CHAIN_ORIG}" && -f "${CHAIN_STATE}" ]] || exit 1
+
+        # 回滚成功：全部清理
+        service_restart() { return 0; }
+        chain_emergency_rollback >/dev/null 2>&1 || exit 1
+        [[ ! -f "${CHAIN_ORIG}" && ! -f "${CHAIN_STATE}" && ! -f "${CHAIN_TIMER_STATE}" ]] || exit 1
+        rm -rf -- "${tmp}"
     )
 }
 
@@ -2948,6 +3032,8 @@ run_test t_hy2_link_and_guard
 run_test t_hy2_obfs_config_and_link
 run_test t_chain_render_and_failclosed
 run_test t_chain_parse_uri
+run_test t_chain_json_special_chars
+run_test t_chain_timer_and_rollback
 run_test t_banner_top_align
 run_test t_diagnose_nocore
 run_test t_diagnose_mocked
