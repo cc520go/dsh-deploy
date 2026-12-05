@@ -2274,8 +2274,8 @@ t_hy2_obfs_random() {
         [[ -n "${pw1}" && -n "${pw2}" && "${pw1}" != "${pw2}" ]] || exit 1
         [[ "${#pw1}" -eq 40 ]] || exit 1
         # 链接与配置必须一致
-        HY2_CONF="${tmp1}/config.yaml" HY2_PORT=12345 HY2_SNI=www.apple.com \
-            link="$(hy2_build_link secret 203.0.113.10 abc)" || exit 1
+        link="$(HY2_CONF="${tmp1}/config.yaml" HY2_PORT=12345 HY2_SNI=www.apple.com \
+            hy2_build_link secret 203.0.113.10 abc)" || exit 1
         printf '%s' "${link}" | grep -q "obfs-password=${pw1}" || exit 1
         rm -rf -- "${tmp1}" "${tmp2}"
     )
